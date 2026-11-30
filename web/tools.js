@@ -41,6 +41,7 @@ import ChevronUp from './node_modules/lucide-static/dist/esm/icons/chevron-up.mj
 import ChevronDown from './node_modules/lucide-static/dist/esm/icons/chevron-down.mjs';
 import Trash from './node_modules/lucide-static/dist/esm/icons/trash.mjs';
 import ChartBar from './node_modules/lucide-static/dist/esm/icons/chart-bar.mjs';
+import Brain from './node_modules/lucide-static/dist/esm/icons/brain.mjs';
 
 const ICONS = {
     terminal: SquareTerminal,
@@ -82,6 +83,7 @@ const ICONS = {
     findNext: ChevronDown,
     trash: Trash,
     usage: ChartBar,
+    thought: Brain,
 };
 
 /** Filled icons: the glyph is a solid shape, not an outline. */
@@ -116,7 +118,9 @@ function patchFiles(args) {
 }
 
 /**
- * { icon, text, markdown?, detail } for a tool-call-start view ({ name, title, args }).
+ * { icon, text, verb?, markdown?, detail } for a tool-call-start view ({ name, title, args }).
+ * `verb`: what the call does to `text` ("读取", "编辑"...), for the chat's tool line
+ * (Orca's nativeChatToolLineLabel); approval cards carry their own title instead.
  * `markdown` marks text taken from the title, which the protocol allows inline markdown in.
  * `short(path)` shortens paths (e.g. the home directory to ~).
  */
@@ -137,27 +141,28 @@ export function describeTool(view, short = (p) => p) {
         return { icon: 'terminal', text: cmd.split('\n')[0] || title || name, detail: [hasTitle ? title : '', cmd].filter(Boolean).join('\n\n') };
     }
     if (['read', 'notebookread', 'read_file', 'view'].includes(key)) {
-        return path() ? { icon: 'file', text: path(), detail: json() } : { icon: 'file', text: title || name, markdown: !!title, detail: json() };
+        return path() ? { icon: 'file', verb: '读取', text: path(), detail: json() } : { icon: 'file', text: title || name, markdown: !!title, detail: json() };
     }
     if (['write', 'edit', 'multiedit', 'notebookedit', 'write_file', 'replace', 'str_replace_based_edit_tool', 'delete', 'move'].includes(key)) {
-        return path() ? { icon: 'edit', text: path(), detail: json() } : { icon: 'edit', text: title || name, markdown: !!title, detail: json() };
+        const verb = { write: '写入', write_file: '写入', delete: '删除', move: '移动' }[key] ?? '编辑';
+        return path() ? { icon: 'edit', verb, text: path(), detail: json() } : { icon: 'edit', text: title || name, markdown: !!title, detail: json() };
     }
     if (key === 'apply_patch') {
         const files = patchFiles(args).map(short);
-        return { icon: 'edit', text: files.length ? files.join('，') : title || name, detail: str(args.patch) || str(args.input) || json() };
+        return { icon: 'edit', verb: files.length ? '编辑' : undefined, text: files.length ? files.join('，') : title || name, detail: str(args.patch) || str(args.input) || json() };
     }
     if (['grep', 'search', 'search_file_content'].includes(key)) {
         const where = short(str(args.path) || str(args.glob));
-        return { icon: 'search', text: [str(args.pattern) || str(args.query), where && `在 ${where}`].filter(Boolean).join(' ') || title || name, detail: json() };
+        return { icon: 'search', verb: '搜索', text: [str(args.pattern) || str(args.query), where && `在 ${where}`].filter(Boolean).join(' ') || title || name, detail: json() };
     }
     if (['glob', 'ls', 'list_directory', 'find'].includes(key)) {
-        return { icon: 'search', text: str(args.pattern) || path() || title || name, detail: json() };
+        return { icon: 'search', verb: '查找', text: str(args.pattern) || path() || title || name, detail: json() };
     }
     if (['webfetch', 'web_fetch', 'fetch'].includes(key)) {
-        return { icon: 'globe', text: str(args.url) || title || name, detail: json() };
+        return { icon: 'globe', verb: '抓取', text: str(args.url).replace(/^https?:\/\//, '') || title || name, detail: json() };
     }
     if (['websearch', 'web_search', 'google_web_search'].includes(key)) {
-        return { icon: 'globe', text: str(args.query) || title || name, detail: json() };
+        return { icon: 'globe', verb: '搜索网页', text: str(args.query) || title || name, detail: json() };
     }
     if (['task', 'agent'].includes(key)) {
         return { icon: 'agent', text: str(args.description) || title || '子任务', detail: str(args.prompt) || json() };

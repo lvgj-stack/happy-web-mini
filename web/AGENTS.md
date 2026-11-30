@@ -119,6 +119,16 @@
   整页的 break 要在放这一页的步骤之前先记下（`noteBreaks`），往上翻历史时旧页里的消息才能把已经在屏幕上的块隔开。
   `tool-call-end` / `turn-end` 不单独开块，并到前面最近的块；同一个 turn 的块共用 `tools` / `endedCalls`，工具可以在下一块里结束。
   还在跑的块后面有了用户消息就不再算「正在工作」（`isCut`），底部改显示「正在思考」，下一步到了在消息下面开新块。
+- 工作段和思考行（`runs.js`，对照 Orca `src/shared/native-chat/transcript/folding/native-chat-work-run.ts` 的 `nativeChatWorkRunSpans`、
+  `tools/native-chat-tool-run-sentence.ts` 的 `nativeChatToolRunSentence`、`messages/reasoning/NativeChatReasoningRow.tsx`）：
+  每个 turn 块（以及子 agent 面板的 `.sub-steps`）在 `refreshTurn` / `renderSubagentPanel` 末尾跑一次 `groupRuns`。它把容器里的步骤
+  （包括已经包进 `.tool-run` 的）按 `data-seq` 排好，工具行算 `tool`、思考算 `thought`，其余（文字、提示、子 agent 行、AskUserQuestion / ExitPlanMode）断开；
+  至少两个成员且至少一个工具的一段包成 `.tool-run`。已有的 `.tool-run` 只要还含着这段里的某一步就复用，节点只在位置不对时才移动，
+  所以展开状态、转圈动画在下一步到来时不会丢。还在跑的块里排在最后的思考不并进去（Orca：live reasoning 单独一行）。
+  摘要句只在块还在跑、这一段排在最后或里面有没结束的工具时用现在时（`live`），否则过去时；Orca 的 live 句子也是把整段都说成现在时。
+  协议里 `tool-call-end` 只有 call id，没有输出和成败，所以没有 Orca 的失败计数、退出码和输出；耗时取 `tool-call-start` 和 `tool-call-end` 信封的 `time`
+  （`block.endTimes`，同一 turn 的块共用，工具可以在下一块里结束）。思考用的时长是这条思考的 `time` 减去它前一步的结束时间（工具有 `data-end` 用它），
+  前面没有步骤时用 turn-start；都不知道时显示「已思考」。`turn-end` 的 `status`（completed / failed / cancelled）存在 `block.status`，决定标题文案。
 - 子 agent（`subagents.js`，对照 happy-cli `claude/utils/sessionProtocolMapper.ts`、happy-android `chat/ReducerTracer.kt`）：
   子 agent 产生的每个信封都带 `subagent`（CLI 由启动它的 tool call id 算出的 cuid），开头一条 `start { title }`、结尾一条 `stop`；
   前台跑的第一条 text 是交给它的 prompt，后台跑的没有这条，所以面板顶上的「任务」取启动参数的 `prompt`。启动它的 `Agent` 调用在 `args.sessionSubagent` 里带同一个 id（Codex 的 `CodexSubagent` 还可能在

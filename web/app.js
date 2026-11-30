@@ -17,6 +17,7 @@ import { agentPermissionOptions, permissionOptions } from './permissions.js';
 import { fileEvent, imageUrl, prepareImage, rememberImage, uploadImage } from './attachments.js';
 import { desktop, notificationsOn, notificationsSupported, notifySoundOn, setNotifications, setNotifySound, testNotification } from './desktop.js';
 import { describeTool, formatDuration, iconSvg } from './tools.js';
+import { isLongText, runIcon, runMember, runSentence, runSpans, thoughtLabel, toolCategory } from './runs.js';
 import { AGENT_NAMES, agentFlavor, agentIconSvg } from './agentIcons.js';
 import { loadBuildInfo, versionText } from './version.js';
 import { commandText, parseLocalCommand } from './localCommand.js';
@@ -1635,6 +1636,7 @@ async function revealSeq(s, thread, seq) {
         block.userToggled = true;
         setCollapsed(block, false);
     }
+    openRunOf(node);
     node.scrollIntoView({ block: 'center', behavior: 'smooth' });
     node.classList.remove('flash');
     void node.offsetWidth; // restart the animation
@@ -2176,9 +2178,10 @@ function messageNode(view, s) {
         });
         return node;
     }
-    if (view.kind === 'agent' || view.kind === 'thinking') {
+    if (view.kind === 'thinking') return thoughtNode(view);
+    if (view.kind === 'agent') {
         const node = el('div', `msg ${view.kind} md markdown-body`);
-        const { text, options } = view.kind === 'agent' ? splitOptions(view.text) : { text: view.text, options: [] };
+        const { text, options } = splitOptions(view.text);
         node.innerHTML = renderMarkdown(text);
         if (options.length) {
             // Pressing a choice sends it as the next message (Happy's `<options>`).
@@ -2191,7 +2194,7 @@ function messageNode(view, s) {
             }
             node.append(list);
         }
-        addCopyButtons(node, view.kind === 'agent' ? view.text : null);
+        addCopyButtons(node, view.text);
         return node;
     }
     if (view.kind === 'tool') {
@@ -2199,8 +2202,46 @@ function messageNode(view, s) {
         node.innerHTML = renderInlineMarkdown(view.text);
         return node;
     }
+    if (view.kind === 'user' && isLongText(view.text)) return longUserNode(view);
     const node = el('div', `msg ${view.kind}`, view.text);
     if (view.kind === 'user' && view.at) node.dataset.time = messageTime(view.at);
+    return node;
+}
+
+/**
+ * A thought as one quiet line, "思考了 12秒" (set by groupRuns), opening to
+ * what it thought. After Orca's NativeChatReasoningRow.
+ */
+function thoughtNode(view) {
+    const node = el('div', 'msg thinking');
+    if (view.time) node.dataset.time = String(view.time);
+    const head = el('button', 'thought-head');
+    head.type = 'button';
+    head.setAttribute('aria-expanded', 'false');
+    head.innerHTML = iconSvg('thought');
+    head.append(el('span', 'thought-label', thoughtLabel(null, formatDuration)), el('span', 'chev'));
+    const body = el('div', 'thought-body md markdown-body');
+    body.innerHTML = renderMarkdown(view.text);
+    addCopyButtons(body, null);
+    head.onclick = () => head.setAttribute('aria-expanded', String(node.classList.toggle('open')));
+    node.append(head, body);
+    return node;
+}
+
+/** A long message folds to a few lines, with 展开 / 收起 under it (Orca's user bubble). */
+function longUserNode(view) {
+    const node = el('div', 'msg user long');
+    if (view.at) node.dataset.time = messageTime(view.at);
+    const text = el('div', 'user-text', view.text);
+    const toggle = el('button', 'fold-toggle', '展开');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.onclick = () => {
+        const open = node.classList.toggle('open');
+        toggle.textContent = open ? '收起' : '展开';
+        toggle.setAttribute('aria-expanded', String(open));
+    };
+    node.append(text, toggle);
     return node;
 }
 
@@ -2314,7 +2355,8 @@ function createTurn(thread, turn, seq) {
         start: null, end: null, first: null, last: 0, lastAt: 0, // times (ms); lastAt: the server's, a fallback
         ended: false, collapsed: false, userToggled: false,
         // Shared by the turn's blocks: a tool can end in the block after the one it started in.
-        tools: sibling?.tools ?? new Map(), endedCalls: sibling?.endedCalls ?? new Set(),
+        tools: sibling?.tools ?? new Map(), endedCalls: sibling?.endedCalls ?? new Set(), endTimes: sibling?.endTimes ?? new Map(),
+        status: null, // how it ended: completed / failed / cancelled
     };
     block.el = el('section', 'turn');
     block.el.dataset.seq = String(seq);
@@ -2351,17 +2393,21 @@ function addToTurn(thread, block, view, seq, shows = true) {
         case 'turn-end': {
             block.ended = true;
             block.end = view.time;
+            block.status = view.status ?? null;
             break;
         }
-        case 'tool-end':
+        case 'tool-end': {
             block.endedCalls.add(view.call);
-            block.tools.get(view.call)?.classList.add('done');
+            if (view.time) block.endTimes.set(view.call, view.time);
+            const row = block.tools.get(view.call);
+            if (row) finishTool(row, view.time);
             break;
+        }
         case 'tool': {
             const row = toolRow(view, thread.session);
             row.dataset.seq = String(seq);
             row.dataset.time = String(view.time || Date.now());
-            if (block.endedCalls.has(view.call)) row.classList.add('done');
+            if (block.endedCalls.has(view.call)) finishTool(row, block.endTimes.get(view.call));
             block.tools.set(view.call, row);
             insertBySeq(block.body, row, seq);
             const children = launchedSubagents(view);
@@ -2372,6 +2418,7 @@ function addToTurn(thread, block, view, seq, shows = true) {
             if (!renderable(view)) break;
             const node = messageNode(view, thread.session);
             node.dataset.seq = String(seq);
+            if (view.time) node.dataset.time = String(view.time);
             insertBySeq(block.body, node, seq);
         }
     }
@@ -2392,14 +2439,17 @@ function setCollapsed(block, collapsed) {
 
 function refreshTurn(thread, block) {
     // The last answer of a finished turn stays outside the fold.
-    const kept = block.final.firstElementChild;
-    if (kept) insertBySeq(block.body, kept, Number(kept.dataset.seq));
-    if (block.ended || !isRunning(thread, block)) {
-        const last = block.body.lastElementChild;
-        if (last?.classList.contains('agent')) block.final.append(last);
-    }
     const running = isRunning(thread, block);
+    const kept = block.final.firstElementChild;
+    const items = runItems(block.body);
+    if (kept) items.push(kept);
+    const last = items.sort((x, y) => seqOf(x) - seqOf(y)).at(-1);
+    const final = (block.ended || !running) && last?.classList.contains('agent') ? last : null;
+    if (kept && kept !== final) block.body.append(kept);
+    if (final && final !== kept) block.final.append(final);
+    groupRuns(block.body, running, block.start ?? block.first);
     block.el.classList.toggle('running', running);
+    block.el.classList.toggle('failed', block.status === 'failed');
     block.head.hidden = !running && block.body.childElementCount === 0; // a plain answer needs no fold
     if (!block.userToggled) setCollapsed(block, !running);
     tickTurn(block, running);
@@ -2429,9 +2479,11 @@ function workedFor(block) {
 function tickTurn(block, running = block.el.classList.contains('running')) {
     const now = Date.now();
     const start = block.start ?? block.first ?? now;
-    block.label.textContent = running
-        ? `正在工作 ${formatDuration(now - start)}`
-        : `已工作 ${formatDuration(workedFor(block) ?? 0)}${finishedAt(block) ? ` · ${finishedAt(block)}` : ''}`;
+    const took = formatDuration(workedFor(block) ?? 0);
+    const when = finishedAt(block) ? ` · ${finishedAt(block)}` : '';
+    // Orca's turn bar: "Worked for 2m 3s", "Interrupted after …", "Failed after …".
+    const done = { cancelled: `工作 ${took} 后中断`, failed: `工作 ${took} 后失败` }[block.status] ?? `已工作 ${took}`;
+    block.label.textContent = running ? `正在工作 ${formatDuration(now - start)}` : `${done}${when}`;
     if (!running) return;
     for (const row of block.tools.values()) {
         if (!row.classList.contains('done')) row.querySelector('.time').textContent = formatDuration(now - Number(row.dataset.time));
@@ -2443,14 +2495,18 @@ function toolRow(view, s) {
     const short = (p) => (home && p.startsWith(home) ? '~' + p.slice(home.length) : p);
     const d = describeTool(view, short);
     const row = el('div', 'tool-row');
+    row.dataset.name = view.name || '';
+    runCalls.set(row, { name: view.name, args: view.args });
     const line = el('button', 'tool-line');
     line.type = 'button';
     line.innerHTML = iconSvg(d.icon);
     line.append(el('span', 'spin')); // shown instead of the icon while the tool runs
     const text = el('span', 'tool-text');
-    if (d.markdown) text.innerHTML = renderInlineMarkdown(d.text); else text.textContent = d.text;
+    // "读取 ~/web/app.js": the verb quiet, what it acted on plain (Orca's tool line).
+    if (d.verb) text.append(el('span', 'tool-verb', d.verb), ' ');
+    if (d.markdown) text.insertAdjacentHTML('beforeend', renderInlineMarkdown(d.text)); else text.append(d.text);
     line.append(text, el('span', 'time'));
-    line.title = d.text;
+    line.title = d.verb ? `${d.verb} ${d.text}` : d.text;
     const detail = el('pre', 'tool-detail', d.detail || d.text);
     detail.hidden = true;
     line.onclick = () => {
@@ -2459,6 +2515,123 @@ function toolRow(view, s) {
     };
     row.append(line, detail);
     return row;
+}
+
+/** A tool line's call ended (`end`: when, if known): its spinner stops and it shows how long it took. */
+function finishTool(row, end) {
+    row.classList.add('done');
+    if (!end) return;
+    row.dataset.end = String(end);
+    const took = end - Number(row.dataset.time);
+    row.querySelector('.time').textContent = took >= 1000 ? formatDuration(took) : '';
+}
+
+// ---------- Work runs: back-to-back calls fold into one sentence (see runs.js) ----------
+
+/** Each tool line's call ({ name, args }), for its run's sentence. */
+const runCalls = new WeakMap();
+
+const seqOf = (node) => (node.dataset.seq == null ? Infinity : Number(node.dataset.seq));
+
+/** A container's steps in seq order, with the runs opened up. */
+function runItems(container) {
+    const items = [];
+    for (const n of container.children) {
+        if (n.classList.contains('tool-run')) items.push(...n.querySelector(':scope > .run-items').children);
+        else items.push(n);
+    }
+    return items.sort((a, b) => seqOf(a) - seqOf(b));
+}
+
+function itemMember(node, live, last) {
+    if (node.classList.contains('tool-row')) return runMember({ kind: 'tool', name: node.dataset.name, subagent: node.classList.contains('subagent') });
+    if (node.classList.contains('thinking')) return runMember({ kind: 'thinking', live: live && last });
+    return null;
+}
+
+/**
+ * Lay out a turn's (or a subagent's) steps: in seq order, back-to-back calls
+ * and the thoughts between them wrapped in one folded run ("已读取 3 个文件，
+ * 运行 2 条命令"), and each thought labelled with how long it took (from the
+ * step before it, or `start`). `live`: the steps are still coming. Runs and
+ * nodes already in place are left where they are, so a spinner or an open
+ * run survives the next step. After Orca's work runs (native-chat-work-run.ts).
+ */
+function groupRuns(container, live = false, start = null) {
+    const items = runItems(container);
+    let before = start;
+    for (const n of items) {
+        const label = n.classList.contains('thinking') ? n.querySelector('.thought-label') : null;
+        const at = Number(n.dataset.time) || null;
+        if (label) label.textContent = thoughtLabel(at && before ? at - before : null, formatDuration);
+        const after = Number(n.dataset.end) || at;
+        if (after) before = after;
+    }
+    const spans = runSpans(items.map((n, i) => ({ member: itemMember(n, live, i === items.length - 1) })));
+    const old = [...container.querySelectorAll(':scope > .tool-run')];
+    const used = new Set();
+    const top = [];
+    for (let i = 0, k = 0; i < items.length;) {
+        const span = spans[k];
+        if (!span || span[0] !== i) { top.push(items[i++]); continue; }
+        const members = span.map((j) => items[j]);
+        // Keep the run these steps were already in, so whether it is open carries over.
+        let run = old.find((r) => !used.has(r) && members.some((m) => m.parentElement?.parentElement === r));
+        run ??= runNode();
+        used.add(run);
+        fillRun(run, members, live && span.at(-1) === items.length - 1, live);
+        top.push(run);
+        i = span.at(-1) + 1;
+        k++;
+    }
+    top.forEach((node, i) => {
+        if (container.children[i] !== node) container.insertBefore(node, container.children[i] ?? null);
+    });
+    for (const r of old) if (!used.has(r)) r.remove();
+}
+
+function runNode() {
+    const run = el('div', 'tool-run');
+    const head = el('button', 'run-head');
+    head.type = 'button';
+    head.setAttribute('aria-expanded', 'false');
+    head.append(el('span', 'run-icon'), el('span', 'spin'), el('span', 'run-text'), el('span', 'run-latest'), el('span', 'chev'));
+    head.onclick = () => head.setAttribute('aria-expanded', String(run.classList.toggle('open')));
+    run.append(head, el('div', 'run-items'));
+    return run;
+}
+
+/**
+ * Put a run's steps in it and say what it did. Folded by default, also while
+ * it runs (as Orca's): the head then reads in the present tense, with the
+ * newest call beside it. `trailing`: nothing came after it yet.
+ */
+function fillRun(run, members, trailing, live) {
+    const box = run.querySelector(':scope > .run-items');
+    members.forEach((m, i) => {
+        if (box.children[i] !== m) box.insertBefore(m, box.children[i] ?? null);
+    });
+    run.dataset.seq = members[0].dataset.seq;
+    const tools = members.filter((m) => m.classList.contains('tool-row'));
+    const working = live && (trailing || tools.some((r) => !r.classList.contains('done')));
+    run.classList.toggle('live', working);
+    const calls = tools.map((r) => runCalls.get(r) ?? { name: r.dataset.name });
+    const icon = runIcon(calls.map((c) => toolCategory(c.name)));
+    const iconBox = run.querySelector('.run-icon');
+    if (iconBox.dataset.icon !== icon) { iconBox.dataset.icon = icon; iconBox.innerHTML = iconSvg(icon); }
+    const sentence = runSentence(calls, working);
+    const text = run.querySelector('.run-text');
+    if (text.textContent !== sentence) text.textContent = sentence;
+    const latest = working ? tools.at(-1)?.querySelector('.tool-line')?.title ?? '' : '';
+    const latestBox = run.querySelector('.run-latest');
+    if (latestBox.textContent !== latest) latestBox.textContent = latest;
+    run.querySelector('.run-head').title = working && latest ? `${sentence} · ${latest}` : sentence;
+}
+
+/** Open the run a step is folded into, if any. */
+function openRunOf(node) {
+    const run = node.closest('.tool-run');
+    if (run && !run.classList.contains('open')) run.querySelector(':scope > .run-head').click();
 }
 
 // ---------- Subagents: one line per child, opening to its own steps ----------
@@ -2603,9 +2776,10 @@ function renderSubagentPanel() {
         nodes.set(seq, node);
         insertBySeq(steps, node, seq);
     }
-    for (const row of steps.querySelectorAll(':scope > .tool-row:not(.done)')) {
+    for (const row of steps.querySelectorAll('.tool-row:not(.done)')) {
         if (store.ended(id, row.dataset.call)) row.classList.add('done');
     }
+    groupRuns(steps, subagentRunning(thread, id));
     let empty = steps.querySelector(':scope > .sub-empty');
     if (!list.length) {
         empty ??= steps.appendChild(el('p', 'msg meta sub-empty'));
@@ -2644,7 +2818,7 @@ function tickSubagentPanel() {
     $('subagent').classList.toggle('running', running);
     steps.classList.toggle('running', running);
     if (!running) return;
-    for (const row of steps.querySelectorAll(':scope > .tool-row:not(.done)')) {
+    for (const row of steps.querySelectorAll('.tool-row:not(.done)')) {
         row.querySelector('.time').textContent = formatDuration(now - Number(row.dataset.time));
     }
 }
@@ -2761,6 +2935,7 @@ function launchRow(thread, call) {
 function revealRow({ block, row }) {
     block.userToggled = true;
     setCollapsed(block, false);
+    openRunOf(row);
     const detail = row.querySelector('.tool-detail');
     if (detail?.hidden) row.querySelector('.tool-line').click();
     row.scrollIntoView({ block: 'center', behavior: 'smooth' });

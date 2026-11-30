@@ -426,7 +426,42 @@
   .tool-line:hover .tool-text { text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
   .tool-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tool-line .time { flex: none; color: var(--moss); font-size: calc(12px * var(--chat-scale)); }
-  .tool-row.done .time, .turn:not(.running) .tool-line .time { display: none; }
+  /* Running: a ticking clock; ended: how long it took (a second or more) */
+  .tool-line .time:empty { display: none; }
+  .tool-row.done .time { color: var(--muted); }
+  .turn:not(.running) .tool-row:not(.done) .time, .tool-row.done:not([data-end]) .time { display: none; }
+  .tool-verb { color: var(--muted); }
+  /* A work run: back-to-back calls read as one folded sentence (after Orca's) */
+  .tool-run + .tool-row, .tool-row + .tool-run, .tool-run + .tool-run { margin-top: 2px; }
+  .run-head { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; color: var(--muted); font-size: calc(16px * var(--chat-scale)); padding: 3px 0; }
+  .run-head:hover { color: var(--ink); }
+  .run-icon { display: inline-flex; flex: none; }
+  .run-head .spin { display: none; color: var(--moss); width: 11px; height: 11px; margin: 0 2.5px; }
+  .tool-run.live > .run-head .spin { display: inline-block; }
+  .tool-run.live > .run-head .run-icon { display: none; }
+  .tool-run.live > .run-head .run-text { color: var(--moss); }
+  .run-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .run-latest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: calc(13px * var(--chat-scale)); }
+  .run-latest:empty { display: none; }
+  .run-head .chev, .thought-head .chev { flex: none; width: 6px; height: 6px; margin: 0 4px 0 -2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s; }
+  .tool-run.open > .run-head .chev, .msg.thinking.open .thought-head .chev { transform: rotate(45deg); }
+  .run-items { display: none; margin: 2px 0 6px 7px; padding-left: 16px; border-left: 2px solid var(--rule); }
+  .tool-run.open > .run-items { display: block; }
+  /* A thought: one quiet line, "思考了 12秒", opening to what it thought */
+  .thought-head { display: inline-flex; align-items: center; gap: 10px; max-width: 100%; color: var(--muted); font-size: calc(16px * var(--chat-scale)); padding: 3px 0; }
+  .thought-head:hover { color: var(--ink); }
+  .thought-head svg { flex: none; }
+  .thought-head .chev { opacity: 0; }
+  .thought-head:hover .chev, .msg.thinking.open .thought-head .chev { opacity: 1; }
+  .thought-body { display: none; margin: 2px 0 8px 7px; padding-left: 16px; border-left: 2px solid var(--rule); max-height: 360px; overflow: auto; }
+  .msg.thinking.open > .thought-body { display: block; }
+  .thought-body.markdown-body { color: var(--muted); font-size: calc(15px * var(--chat-scale)); }
+  .turn.failed:not(.running) .turn-label { color: var(--error); }
+  /* A long message folds to a few lines */
+  .msg.user.long .user-text { max-height: calc(176px * var(--chat-scale)); overflow: hidden; -webkit-mask-image: linear-gradient(#000 65%, transparent); mask-image: linear-gradient(#000 65%, transparent); }
+  .msg.user.long.open .user-text { max-height: none; -webkit-mask-image: none; mask-image: none; }
+  .fold-toggle { display: block; margin: 4px 0 0 auto; color: var(--moss); font-size: calc(14px * var(--chat-scale)); }
+  .fold-toggle:hover { text-decoration: underline; }
   .turn.running .tool-row:not(.done) svg { color: var(--moss); }
   .tool-detail { margin: 4px 0 8px 24px; padding: 10px 12px; background: var(--paper); border-radius: 6px; font: calc(12px * var(--chat-scale))/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
   figure.msg.image { margin: 12px 0; width: fit-content; max-width: min(320px, 85%); }
@@ -434,7 +469,8 @@
   figure.msg.image + figure.msg.image { margin-top: 6px; }
   figure.msg.image img { display: block; width: 320px; max-width: 100%; height: auto; border-radius: 10px; background: var(--paper); border: 1px solid var(--rule); }
   figure.msg.image.failed img { min-height: 60px; }
-  .msg.thinking { color: var(--muted); font-size: calc(15px * var(--chat-scale)); margin: 8px 0; }
+  .msg.thinking { color: var(--muted); margin: 2px 0; white-space: normal; }
+  .turn-body > .msg.agent + .msg.thinking, .turn-body > .msg.thinking + .msg.agent { margin-top: 10px; }
   .msg.thinking-now { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: calc(15px * var(--chat-scale)); margin: 16px 0; }
   .placeholder .spin { margin-right: 8px; }
   /* Background tasks: the line opens to each one, which jumps to where it started */
@@ -553,7 +589,6 @@
   .markdown-body table tr { background: transparent; }
   .markdown-body table tr:nth-child(2n) { background: var(--code-bg); }
   .markdown-body img { background: transparent; }
-  .msg.thinking.markdown-body { color: var(--muted); font-size: calc(15px * var(--chat-scale)); }
 
   .msg.tool code { font: calc(12px * var(--chat-scale))/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 
